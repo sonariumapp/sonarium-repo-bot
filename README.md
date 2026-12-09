@@ -1,7 +1,7 @@
 # sonarium-repo-bot
 
 keeps the sonarium repositories identical on git.cafe, github, codeberg and
-rond, and reports when they drift.
+and reports when they drift.
 
 one tool, two jobs:
 
@@ -52,7 +52,7 @@ digest and never overwritten. older releases stay on git.cafe and github.
 the tool asks the existing git credential helpers, so nothing is stored here:
 
 - github api: `gh auth token`
-- codeberg and rond api + https push: `git credential fill`
+- codeberg api + https push: `git credential fill`
 - git.cafe: ssh (`~/.ssh`)
 
 ## timer

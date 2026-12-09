@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sonarium repo bot.
 
-mirrors sonarium repositories across git.cafe, github, codeberg and rond,
+mirrors sonarium repositories across git.cafe, github and codeberg,
 and checks that every copy agrees.
 
 commands:
@@ -44,6 +44,23 @@ def sh(cmd, cwd=None, check=True, stdin=None):
 def load_config():
     with CONFIG.open("rb") as f:
         cfg = tomllib.load(f)
+    local = CONFIG.with_name("bot.local.toml")
+    if local.exists():
+        with local.open("rb") as f:
+            local_cfg = tomllib.load(f)
+        for name, forge in local_cfg.get("forges", {}).items():
+            cfg.setdefault("forges", {})[name] = forge
+        for repo in cfg["repo"]:
+            for override in local_cfg.get("repo", []):
+                if override.get("name") == repo["name"]:
+                    for m in override.get("mirrors", []):
+                        if m not in repo.setdefault("mirrors", []):
+                            repo["mirrors"].append(m)
+                    for k in ("strip_on", "create_on"):
+                        for v in override.get(k, []):
+                            if v not in repo.setdefault(k, []):
+                                repo[k].append(v)
+                    repo.setdefault("as", {}).update(override.get("as", {}))
     for repo in cfg["repo"]:
         repo.setdefault("mirrors", [])
         repo.setdefault("as", {})
@@ -82,7 +99,9 @@ class Bot:
             return self.tokens[forge]
         f = self.forge(forge)
         tok = ""
-        if f.get("token_command"):
+        if f.get("token_file"):
+            tok = Path(os.path.expanduser(f["token_file"])).read_text().strip()
+        elif f.get("token_command"):
             tok = sh(f["token_command"]).stdout.strip()
         elif f.get("credential_host"):
             out = sh(
@@ -161,6 +180,8 @@ class Bot:
         if p.returncode != 0:
             err = (p.stderr or p.stdout).strip()
             missing = "not found" in err.lower() or "404" in err or "does not appear" in err.lower()
+            if missing and create and self.forge(forge).get("create_by_push"):
+                return {}
             if missing and create:
                 self.create_repo(repo, forge)
                 p = sh(["git", "ls-remote", "--heads", "--tags", url], check=False)
@@ -428,7 +449,9 @@ class Bot:
         for repo in self.cfg["repo"]:
             if repo["name"] != "sonarium-site":
                 continue
-            for forge in ("codeberg", "rond"):
+            for forge in ("codeberg", "backup"):
+                if forge not in self.cfg.get("forges", {}):
+                    continue
                 try:
                     self.remote_refs(repo, forge)
                     problems.append(f"{forge}: site repo still exists")
