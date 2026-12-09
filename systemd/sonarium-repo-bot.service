@@ -1,0 +1,10 @@
+[Unit]
+Description=sonarium repo bot: mirror and check every sonarium repo
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/sonarium/sonarium-repo-bot
+ExecStart=%h/Projects/sonarium/sonarium-repo-bot/sonarium_repo_bot.py run
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,129 @@
+[settings]
+cache = "~/.cache/sonarium-repo-bot"
+
+[forges.github]
+kind = "github"
+org = "sonariumapp"
+clone = "https://github.com/{org}/{repo}.git"
+web = "https://github.com/{org}/{repo}"
+api = "https://api.github.com"
+token_command = ["gh", "auth", "token"]
+
+[forges.gitcafe]
+kind = "forgejo"
+org = "sonariumapp"
+clone = "git@git.cafe:{org}/{repo}.git"
+web = "https://git.cafe/{org}/{repo}"
+api = ""
+
+[forges.codeberg]
+kind = "forgejo"
+org = "sonariumapp"
+clone = "https://codeberg.org/{org}/{repo}.git"
+web = "https://codeberg.org/{org}/{repo}"
+api = "https://codeberg.org/api/v1"
+credential_host = "codeberg.org"
+
+[forges.rond]
+kind = "forgejo"
+org = "sonarium"
+clone = "https://git.rond.cc/{org}/{repo}.git"
+web = "https://git.rond.cc/{org}/{repo}"
+api = "https://git.rond.cc/api/v1"
+credential_host = "git.rond.cc"
+
+# the app is built and released on git.cafe; github, codeberg and rond mirror it.
+[[repo]]
+name = "sonarium"
+source = "gitcafe"
+mirrors = ["github", "codeberg", "rond"]
+releases = "latest"
+create_on = ["codeberg"]
+
+[[repo]]
+name = "sonarium-desktop"
+source = "github"
+mirrors = ["gitcafe", "codeberg", "rond"]
+
+# archived after 1.0.0; still mirrored so the copies stay identical.
+[[repo]]
+name = "sonarium-patches"
+source = "github"
+mirrors = ["gitcafe", "codeberg", "rond"]
+
+[[repo]]
+name = "sonarium-lyrics"
+source = "github"
+mirrors = ["gitcafe", "codeberg", "rond"]
+
+[[repo]]
+name = "sonarium-plugins"
+source = "github"
+mirrors = ["gitcafe", "codeberg", "rond"]
+
+[[repo]]
+name = "sonarium-themes"
+source = "github"
+mirrors = ["gitcafe", "codeberg", "rond"]
+
+[[repo]]
+name = "sonarium-theme-registry"
+source = "github"
+mirrors = ["codeberg", "rond"]
+create_on = ["codeberg", "rond"]
+
+[[repo]]
+name = "sonarium-community-plugins"
+source = "github"
+mirrors = ["gitcafe", "codeberg", "rond"]
+strip_on = ["codeberg"]
+
+[[repo]]
+name = "sonarium-community-themes"
+source = "github"
+mirrors = ["gitcafe", "codeberg", "rond"]
+strip_on = ["codeberg"]
+
+[[repo]]
+name = "sonarium-plugin-apple-artwork"
+source = "github"
+mirrors = ["codeberg", "rond"]
+create_on = ["codeberg", "rond"]
+
+[[repo]]
+name = "sonarium-plugin-apple-playlist"
+source = "github"
+mirrors = ["codeberg", "rond"]
+create_on = ["codeberg", "rond"]
+
+[[repo]]
+name = "sonarium-plugin-deezer-playlist"
+source = "github"
+mirrors = ["codeberg", "rond"]
+create_on = ["codeberg", "rond"]
+
+[[repo]]
+name = "sonarium-plugin-spotify-playlist"
+source = "github"
+mirrors = ["codeberg", "rond"]
+create_on = ["codeberg", "rond"]
+
+# the org profile repo has a different name on every forge.
+[[repo]]
+name = "dotgithub"
+source = "github"
+mirrors = ["gitcafe", "codeberg", "rond"]
+as = { github = ".github", gitcafe = ".github", codeberg = ".profile", rond = "dotgithub" }
+
+# the site is hosted on github pages and lives on github only.
+[[repo]]
+name = "sonarium-site"
+source = "github"
+mirrors = []
+as = { github = "sonariumapp.github.io" }
+
+[[repo]]
+name = "sonarium-repo-bot"
+source = "github"
+mirrors = ["codeberg", "rond"]
+create_on = ["codeberg", "rond"]
