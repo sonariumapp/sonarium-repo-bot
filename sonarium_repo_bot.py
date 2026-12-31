@@ -11,6 +11,7 @@ commands:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -21,6 +22,7 @@ import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = ROOT / "bot.toml"
@@ -30,21 +32,26 @@ class BotError(Exception):
     pass
 
 
-def sh(cmd, cwd=None, check=True, stdin=None):
+def sh(cmd, cwd=None, check=True, stdin=None, env=None):
     kwargs = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
     p = subprocess.run(
         cmd, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        env=os.environ, **kwargs,
+        env=os.environ if env is None else env, **kwargs,
     )
     if check and p.returncode != 0:
         raise BotError(f"{' '.join(cmd)}: {(p.stderr or p.stdout).strip()}")
     return p
 
 
-def load_config():
-    with CONFIG.open("rb") as f:
+def load_config(config_path=CONFIG, local_path=None):
+    config_path = Path(config_path)
+    with config_path.open("rb") as f:
         cfg = tomllib.load(f)
-    local = CONFIG.with_name("bot.local.toml")
+    local = (
+        Path(local_path)
+        if local_path is not None
+        else config_path.with_name("bot.local.toml")
+    )
     if local.exists():
         with local.open("rb") as f:
             local_cfg = tomllib.load(f)
@@ -99,20 +106,37 @@ class Bot:
             return self.tokens[forge]
         f = self.forge(forge)
         tok = ""
-        if f.get("token_file"):
-            tok = Path(os.path.expanduser(f["token_file"])).read_text().strip()
-        elif f.get("token_command"):
-            tok = sh(f["token_command"]).stdout.strip()
-        elif f.get("credential_host"):
-            out = sh(
-                ["git", "credential", "fill"],
-                stdin=f"protocol=https\nhost={f['credential_host']}\n\n",
-            ).stdout
+        tried = []
+        token_file = f.get("token_file")
+        if token_file:
+            path = Path(os.path.expanduser(token_file))
+            tried.append(str(path))
+            if path.is_file():
+                tok = path.read_text().strip()
+        if not tok and f.get("token_command"):
+            tried.append(" ".join(f["token_command"]))
+            try:
+                tok = sh(f["token_command"]).stdout.strip()
+            except BotError:
+                tok = ""
+        if not tok and f.get("credential_host"):
+            host = f["credential_host"]
+            tried.append(f"git credential ({host})")
+            try:
+                out = sh(
+                    ["git", "credential", "fill"],
+                    stdin=f"protocol=https\nhost={host}\n\n",
+                    env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
+                ).stdout
+            except BotError:
+                out = ""
             for line in out.splitlines():
                 if line.startswith("password="):
                     tok = line.split("=", 1)[1]
+                    break
         if not tok:
-            raise BotError(f"no token for {forge}")
+            sources = ", ".join(tried) or "no token source configured"
+            raise BotError(f"no token for {forge} (tried: {sources})")
         self.tokens[forge] = tok
         return tok
 
@@ -137,6 +161,8 @@ class Bot:
             except Exception:
                 payload = raw.decode(errors="replace")
             return e.code, payload
+        except urllib.error.URLError as e:
+            raise BotError(f"{forge} api request failed: {e.reason}")
 
     # ---- git helpers ---------------------------------------------------
 
@@ -147,6 +173,7 @@ class Bot:
         path = self.cache_path(repo)
         url = self.clone_url(repo, repo["source"])
         if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
             sh(["git", "clone", "--bare", "--quiet", url, str(path)])
             sh(["git", "-C", str(path), "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"])
             sh(["git", "-C", str(path), "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*"])
@@ -174,19 +201,29 @@ class Bot:
         p = sh(["git", "-C", str(path), "symbolic-ref", "--short", "HEAD"], check=False)
         return p.stdout.strip() or "main"
 
+    @staticmethod
+    def is_missing_repo_error(message):
+        lowered = message.lower()
+        return (
+            "not found" in lowered
+            or "404" in message
+            or "does not appear" in lowered
+        )
+
     def remote_refs(self, repo, forge, create=False):
         url = self.clone_url(repo, forge)
         p = sh(["git", "ls-remote", "--heads", "--tags", url], check=False)
         if p.returncode != 0:
             err = (p.stderr or p.stdout).strip()
-            missing = "not found" in err.lower() or "404" in err or "does not appear" in err.lower()
-            if missing and create and self.forge(forge).get("create_by_push"):
-                return {}
-            if missing and create:
+            if create and self.is_missing_repo_error(err):
+                if self.forge(forge).get("create_by_push"):
+                    return {}
                 self.create_repo(repo, forge)
                 p = sh(["git", "ls-remote", "--heads", "--tags", url], check=False)
+                err = (p.stderr or p.stdout).strip()
             if p.returncode != 0:
-                raise BotError(f"{forge} {self.repo_name(repo, forge)}: {err.splitlines()[-1]}")
+                detail = err.splitlines()[-1] if err else "ls-remote failed"
+                raise BotError(f"{forge} {self.repo_name(repo, forge)}: {detail}")
         refs = {}
         for line in p.stdout.splitlines():
             if not line.strip():
@@ -211,6 +248,27 @@ class Bot:
             return False
         return sh(["git", "-C", str(path), "merge-base", "--is-ancestor", a, b],
                   check=False).returncode == 0
+
+    def classify_ref(self, path, src_sha, mirror_sha):
+        if mirror_sha is None:
+            return "missing"
+        if mirror_sha == src_sha:
+            return "in-sync"
+        if self.is_ancestor(path, mirror_sha, src_sha):
+            return "stale"
+        if self.is_ancestor(path, src_sha, mirror_sha):
+            return "ahead"
+        return "diverged"
+
+    def check_refs(self, path, src_refs, mirror_refs):
+        problems = []
+        for ref, sha in sorted(src_refs.items()):
+            state = self.classify_ref(path, sha, mirror_refs.get(ref))
+            if state != "in-sync":
+                problems.append(f"{state} {ref}")
+        for ref in sorted(set(mirror_refs) - set(src_refs)):
+            problems.append(f"extra {ref}")
+        return problems
 
     # ---- filtered history for codeberg ---------------------------------
 
@@ -240,16 +298,12 @@ class Bot:
     def plan_refs(self, src, src_refs, mirror_refs):
         push, notes = [], []
         for ref, sha in sorted(src_refs.items()):
-            have = mirror_refs.get(ref)
-            if have == sha:
-                continue
-            if have is None:
+            state = self.classify_ref(src, sha, mirror_refs.get(ref))
+            if state == "missing" or state == "stale":
                 push.append((sha, ref))
-            elif self.is_ancestor(src, have, sha):
-                push.append((sha, ref))
-            elif self.is_ancestor(src, sha, have):
+            elif state == "ahead":
                 notes.append(f"{ref}: mirror is ahead")
-            else:
+            elif state == "diverged":
                 notes.append(f"{ref}: diverged")
         extra = sorted(set(mirror_refs) - set(src_refs))
         if extra:
@@ -321,7 +375,8 @@ class Bot:
         tag = rel["tag_name"]
         org = self.forge(target)["org"]
         name = self.repo_name(repo, target)
-        status, tgt = self.api(target, "GET", f"/repos/{org}/{name}/releases/tags/{tag}")
+        tag_path = quote(tag, safe="")
+        status, tgt = self.api(target, "GET", f"/repos/{org}/{name}/releases/tags/{tag_path}")
         if status == 404:
             if self.dry:
                 return f"would create {tag} with {len(rel['assets'])} assets"
@@ -331,6 +386,8 @@ class Bot:
             })
             if status not in (200, 201):
                 raise BotError(f"create failed: {status} {tgt}")
+        elif status != 200:
+            raise BotError(f"release lookup failed: {status} {tgt}")
         existing = {a["name"]: a["size"] for a in (tgt.get("assets") or [])}
         uploaded = 0
         for asset in rel["assets"]:
@@ -342,17 +399,19 @@ class Bot:
             if self.dry:
                 uploaded += 1
                 continue
-            with urllib.request.urlopen(asset["browser_download_url"], timeout=600) as r:
-                blob = r.read()
+            try:
+                with urllib.request.urlopen(asset["browser_download_url"], timeout=600) as r:
+                    blob = r.read()
+            except urllib.error.URLError as e:
+                raise BotError(f"download {aname}: {e.reason}")
             digest = (asset.get("digest") or "").removeprefix("sha256:")
             if digest:
-                import hashlib
                 got = hashlib.sha256(blob).hexdigest()
                 if got != digest:
                     raise BotError(f"{aname}: sha256 mismatch")
             status, data = self.api(
                 target, "POST",
-                f"/repos/{org}/{name}/releases/{tgt['id']}/assets?name={aname}",
+                f"/repos/{org}/{name}/releases/{tgt['id']}/assets?name={quote(aname, safe='')}",
                 data=blob, headers={"Content-Type": "application/octet-stream"},
             )
             if status not in (200, 201):
@@ -373,29 +432,23 @@ class Bot:
         src_refs = self.refs(src)
         default = self.default_branch(src)
         filtered = None
+        filtered_refs = None
         try:
             if repo["strip_on"]:
                 filtered = self.filtered_copy(repo, src)
+                filtered_refs = self.refs(filtered)
             for forge in repo["mirrors"]:
                 try:
                     mrefs = self.remote_refs(repo, forge)
                 except BotError as e:
                     problems.append(f"{forge}: {e}")
                     continue
-                cmp_src = filtered if forge in repo["strip_on"] else src
-                refs = self.refs(filtered) if forge in repo["strip_on"] else src_refs
-                for ref, sha in refs.items():
-                    have = mrefs.get(ref)
-                    if have == sha:
-                        continue
-                    if have is None:
-                        problems.append(f"{forge}: missing {ref}")
-                    elif self.is_ancestor(cmp_src, have, sha):
-                        problems.append(f"{forge}: stale {ref}")
-                    elif self.is_ancestor(cmp_src, sha, have):
-                        problems.append(f"{forge}: ahead {ref}")
-                    else:
-                        problems.append(f"{forge}: diverged {ref}")
+                if forge in repo["strip_on"]:
+                    cmp_src, refs = filtered, filtered_refs
+                else:
+                    cmp_src, refs = src, src_refs
+                for problem in self.check_refs(cmp_src, refs, mrefs):
+                    problems.append(f"{forge}: {problem}")
         finally:
             if filtered is not None:
                 shutil.rmtree(filtered.parent, ignore_errors=True)
@@ -433,9 +486,12 @@ class Bot:
         tag = rel["tag_name"]
         org = self.forge("codeberg")["org"]
         name = self.repo_name(repo, "codeberg")
-        status, tgt = self.api("codeberg", "GET", f"/repos/{org}/{name}/releases/tags/{tag}")
+        status, tgt = self.api("codeberg", "GET", f"/repos/{org}/{name}/releases/tags/{quote(tag, safe='')}")
         if status == 404:
             problems.append(f"codeberg: release {tag} missing")
+            return
+        if status != 200:
+            problems.append(f"codeberg: release lookup failed ({status})")
             return
         have = {a["name"]: a["size"] for a in (tgt.get("assets") or [])}
         for asset in rel["assets"]:
@@ -455,8 +511,9 @@ class Bot:
                 try:
                     self.remote_refs(repo, forge)
                     problems.append(f"{forge}: site repo still exists")
-                except BotError:
-                    pass
+                except BotError as e:
+                    if not self.is_missing_repo_error(str(e)):
+                        problems.append(f"{forge}: cannot check site repo ({e})")
         return problems
 
     # ---- commands ------------------------------------------------------
@@ -480,16 +537,21 @@ class Bot:
             print(f"{repo['name']:<34} {mark}")
             for p in problems:
                 print(f"  - {p}")
-        for p in self.check_site_github_only():
-            print(f"{'sonarium-site':<34} issue(s)\n  - {p}")
-            self.errors.append(p)
-        return self.report()
+                self.errors.append(f"{repo['name']}: {p}")
+        site_problems = self.check_site_github_only()
+        if site_problems:
+            print(f"{'sonarium-site':<34} {len(site_problems)} issue(s)")
+            for p in site_problems:
+                print(f"  - {p}")
+                self.errors.append(f"sonarium-site: {p}")
+        return self.report(show_details=False)
 
-    def report(self):
+    def report(self, show_details=True):
         if self.errors:
             print(f"\n{len(self.errors)} problem(s):", file=sys.stderr)
-            for e in self.errors:
-                print(f"  - {e}", file=sys.stderr)
+            if show_details:
+                for e in self.errors:
+                    print(f"  - {e}", file=sys.stderr)
             return 1
         print("\nall good")
         return 0
