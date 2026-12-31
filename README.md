@@ -1,7 +1,7 @@
 # sonarium-repo-bot
 
-keeps the sonarium repositories identical on git.cafe, github, codeberg and
-and reports when they drift.
+keeps the sonarium repositories identical on git.cafe, github and codeberg and
+reports when they drift.
 
 one tool, two jobs:
 
@@ -28,7 +28,10 @@ exit code is `0` when everything agrees, `1` when something needs attention.
 
 - `bot.toml` — forge urls and the repo registry: source forge, mirrors, which
   repo is named differently per forge, and which repos get history filtered.
+- `bot.local.toml` — optional, gitignored machine-local overrides (extra
+  mirrors, strip_on/create_on entries, forge urls).
 - `sonarium_repo_bot.py` — the tool. python 3.11+, stdlib only.
+- `tests/` — stdlib `unittest` suite using local bare git repositories.
 - `systemd/` — user service and timer (every six hours).
 
 ## how it mirrors
@@ -49,11 +52,23 @@ digest and never overwritten. older releases stay on git.cafe and github.
 
 ## credentials
 
-the tool asks the existing git credential helpers, so nothing is stored here:
+no credentials are stored in this repository. the tool tries each configured
+source in order and uses the first one that yields a token:
 
 - github api: `gh auth token`
-- codeberg api + https push: `git credential fill`
+- codeberg api: `~/.config/sonarium-repo-bot/codeberg.token` when that file
+  exists, otherwise `git credential fill` for `codeberg.org`
+- codeberg https push: the git credential helper
 - git.cafe: ssh (`~/.ssh`)
+
+if no source produces a token the command fails with an error listing what it
+tried.
+
+## tests
+
+```sh
+python3 -m unittest discover -s tests -v
+```
 
 ## timer
 
