@@ -53,6 +53,6 @@ we won't run that system here. the rule above replaces it: keep
 politics out, judge contributions technically, treat people neutrally.
 
 
-## ai / vibecoded contributions
+## ai-assisted contributions
 
-no AI-agent contributions from new contributors. no vibecoded PRs. every change must be written and understood by the contributor personally.
+no autonomous AI-agent contributions from new contributors. no vibecoded PRs. every change must be understood, tested and owned by the contributor personally. AI-assisted contributions must disclose assistance with an `Assisted-by:` commit trailer.
